@@ -17,24 +17,29 @@ wpdiff upgrade akismet --dry-run -C /var/www/html
 
 ## Install
 
-Preferred:
+Linux is the only supported platform. Static binaries (`x86_64`, `aarch64`)
+with SHA-256 checksums are on
+[GitHub Releases](https://github.com/almeidx/wpdiff/releases):
 
 ```sh
-brew install almeidx/tap/wpdiff
+REPO=almeidx/wpdiff
+# releases/latest redirects to .../tag/v<version>
+VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+  "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/v||')
+TARGET=$(uname -m)-unknown-linux-musl
+BASE=https://github.com/$REPO/releases/download/v$VERSION
+curl -fsSLO "$BASE/wpdiff-$VERSION-$TARGET.tar.gz"
+curl -fsSLO "$BASE/wpdiff-$VERSION-$TARGET.tar.gz.sha256"
+sha256sum -c "wpdiff-$VERSION-$TARGET.tar.gz.sha256"
+tar -xzf "wpdiff-$VERSION-$TARGET.tar.gz"
+sudo install -m 0755 wpdiff /usr/local/bin/wpdiff
 ```
 
-This installs the prebuilt GitHub Release artifact for Linux (`x86_64` /
-`aarch64`).
-
-From crates.io:
+To build from source instead:
 
 ```sh
-cargo install wpdiff
+cargo install --git https://github.com/almeidx/wpdiff
 ```
-
-Or download a release archive directly from
-[GitHub Releases](https://github.com/almeidx/wpdiff/releases). Verify with the
-published SHA-256 checksums.
 
 ## Quick start
 
@@ -119,7 +124,7 @@ reason each could not be compared.
 
 ## Development
 
-Requires a stable Rust toolchain with Rust 2024 support (Rust 1.96 or newer).
+Rust 1.96 or newer.
 
 ```sh
 cargo test
