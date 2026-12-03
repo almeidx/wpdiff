@@ -1,0 +1,21 @@
+# The .deb and .rpm packages. Built by scripts/package.sh, which sets the PACKAGE_* variables.
+name: wpdiff
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+version_schema: none
+release: 1
+section: utils
+maintainer: almeidx <github@almeidx.dev>
+description: "Diff locally installed WordPress plugins against their upstream versions"
+homepage: https://github.com/almeidx/wpdiff
+license: Apache-2.0
+
+contents:
+  - src: ${PACKAGE_BINARY}
+    dst: /usr/bin/wpdiff
+    expand: true
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/licenses/wpdiff/LICENSE

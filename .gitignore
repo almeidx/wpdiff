@@ -1,3 +1,4 @@
 /target/
 /wpdiff
 .DS_Store
+/dist/
