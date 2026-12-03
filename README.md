@@ -45,23 +45,6 @@ sudo dnf install wpdiff
 
 The key's fingerprint is `E24E5216F8F7623055A806469D332CA71800DFB8`.
 
-Elsewhere, static binaries with SHA-256 checksums are on
-[GitHub Releases](https://github.com/almeidx/wpdiff/releases):
-
-```sh
-REPO=almeidx/wpdiff
-# releases/latest redirects to .../tag/v<version>
-VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
-  "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/v||')
-TARGET=$(uname -m)-unknown-linux-musl
-BASE=https://github.com/$REPO/releases/download/v$VERSION
-curl -fsSLO "$BASE/wpdiff-$VERSION-$TARGET.tar.gz"
-curl -fsSLO "$BASE/wpdiff-$VERSION-$TARGET.tar.gz.sha256"
-sha256sum -c "wpdiff-$VERSION-$TARGET.tar.gz.sha256"
-tar -xzf "wpdiff-$VERSION-$TARGET.tar.gz"
-sudo install -m 0755 wpdiff /usr/local/bin/wpdiff
-```
-
 To build from source instead:
 
 ```sh
