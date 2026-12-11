@@ -88,7 +88,7 @@ pub fn render_terminal(report: &Report, out: &mut impl Write) -> anyhow::Result<
         let heading = category_heading(*category);
         writeln!(out, "{}", format!("── {heading} ──").bold().dimmed())?;
         for file in diff.files.iter().filter(|f| f.category == *category) {
-            writeln!(out, "  {} {}", status_marker(file.status), file.path)?;
+            writeln!(out, "  {} {}", status_marker(file.status), file.label())?;
         }
         writeln!(out)?;
     }
@@ -504,6 +504,7 @@ mod tests {
             } else {
                 String::new()
             },
+            symlink_target: None,
         }
     }
 

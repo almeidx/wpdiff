@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, IsTerminal, Write as _};
-use std::path::Path;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use walkdir::WalkDir;
 
@@ -125,7 +126,7 @@ pub fn run(meta: &PluginMeta, opts: &Options) -> Result<()> {
         } else {
             reapply(&patch_text, &staged_plugin)?
         };
-        carry_empty_added_files(&customizations.files, &staged_plugin, &mut reapplied)?;
+        carry_unpatchable_added(&customizations.files, &staged_plugin, &mut reapplied)?;
         print_reapply_summary(&reapplied);
         reapplied
     } else {
@@ -217,7 +218,7 @@ fn print_customizations(customizations: &DirDiff) {
         deletions.to_string().red(),
     );
     for file in &customizations.files {
-        println!("    {} {}", "~".yellow(), file.path);
+        println!("    {} {}", "~".yellow(), file.label());
     }
 }
 
@@ -294,22 +295,32 @@ fn set_aside_uncarriable(
     (carried, left_behind)
 }
 
-/// Creates the locally added files that are empty, which have no diff text
-/// and so are absent from the customizations patch.
-fn carry_empty_added_files(
+/// Creates the locally added empty files and symlinks, which have no diff
+/// text and so are absent from the customizations patch.
+fn carry_unpatchable_added(
     files: &[FileDiff],
     staged_plugin: &Path,
     reapplied: &mut Reapplied,
 ) -> Result<()> {
-    let empty_added = files
+    let unpatchable = files
         .iter()
         .filter(|f| f.status == diff::FileStatus::Added && f.diff_text.is_empty());
-    for file in empty_added {
+    for file in unpatchable {
         let path = staged_plugin.join(&file.path);
-        if fs::metadata(&path).is_ok_and(|existing| existing.len() > 0) {
+        // An empty file loses nothing to an empty one upstream ships; a
+        // symlink would replace whatever is at its path.
+        let (shipped, lost) = if file.symlink_target.is_some() {
+            (fs::symlink_metadata(&path).is_ok(), "symlink")
+        } else {
+            (
+                fs::metadata(&path).is_ok_and(|existing| existing.len() > 0),
+                "empty file",
+            )
+        };
+        if shipped {
             reapplied.failed_files += 1;
             println!(
-                "    {} {} - upstream now ships this file, your empty one was not carried over",
+                "    {} {} - upstream now ships this path, your {lost} was not carried over",
                 "✗".red().bold(),
                 file.path,
             );
@@ -319,9 +330,12 @@ fn carry_empty_added_files(
             fs::create_dir_all(parent)
                 .with_context(|| format!("Failed to create {}", parent.display()))?;
         }
-        fs::write(&path, "").with_context(|| format!("Failed to create {}", path.display()))?;
+        file.symlink_target
+            .as_ref()
+            .map_or_else(|| fs::write(&path, ""), |target| symlink(target, &path))
+            .with_context(|| format!("Failed to create {}", path.display()))?;
         reapplied.exact_files += 1;
-        debug!("  Created empty file: {}", file.path);
+        debug!("  Created {lost}: {}", file.label());
     }
     Ok(())
 }
@@ -655,12 +669,21 @@ fn resolve_file_hunks(
     Ok(output)
 }
 
+fn read_link(path: &Path) -> Result<PathBuf> {
+    fs::read_link(path).with_context(|| format!("Failed to read the symlink {}", path.display()))
+}
+
+/// Symlinks are copied as links, never followed.
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     for entry in WalkDir::new(src) {
         let entry = entry?;
-        let target = dst.join(entry.path().strip_prefix(src)?);
-        if entry.file_type().is_dir() {
+        let target = dst.join(entry.relative_path());
+        let file_type = entry.file_type();
+        if file_type.is_dir() {
             fs::create_dir_all(&target)
+                .with_context(|| format!("Failed to create {}", target.display()))?;
+        } else if file_type.is_symlink() {
+            symlink(read_link(entry.path())?, &target)
                 .with_context(|| format!("Failed to create {}", target.display()))?;
         } else {
             fs::copy(entry.path(), &target)
@@ -751,10 +774,16 @@ fn create_zip_backup(dir: &Path, zip_path: &str) -> Result<()> {
 
     for entry in WalkDir::new(dir).min_depth(1) {
         let entry = entry?;
-        let rel = entry.path().strip_prefix(dir)?.to_string_lossy();
+        let rel = entry.relative_path().to_string_lossy();
+        let file_type = entry.file_type();
 
-        if entry.file_type().is_dir() {
+        if file_type.is_dir() {
             zip.add_directory(format!("{rel}/"), options)?;
+        } else if file_type.is_symlink() {
+            // Stored as a link: following it would copy files from outside
+            // the plugin into the backup.
+            let target = read_link(entry.path())?;
+            zip.add_symlink(rel, target.to_string_lossy(), options)?;
         } else {
             zip.start_file(rel, options)?;
             let mut f = fs::File::open(entry.path())?;
@@ -873,6 +902,21 @@ mod tests {
     }
 
     #[test]
+    fn copy_recreates_symlinks_instead_of_following_them() {
+        let src = dir_with(&[("real.php", "real\n")]);
+        symlink("real.php", src.path().join("alias.php")).unwrap();
+        symlink("/no/such/target", src.path().join("dangling")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dst = out.path().join("copy");
+
+        copy_dir_recursive(src.path(), &dst).unwrap();
+
+        let target = |name: &str| fs::read_link(dst.join(name)).unwrap();
+        assert_eq!(target("alias.php"), Path::new("real.php"));
+        assert_eq!(target("dangling"), Path::new("/no/such/target"));
+    }
+
+    #[test]
     fn left_behind_changes_are_totalled_per_outer_folder() {
         use crate::diff::{FileCategory, FileStatus};
         let file = |path: &str, status, insertions, deletions| FileDiff {
@@ -882,6 +926,7 @@ mod tests {
             insertions,
             deletions,
             diff_text: String::new(),
+            symlink_target: None,
         };
 
         let groups = by_outer_folder(vec![
@@ -934,7 +979,7 @@ mod tests {
         let staged = dir_with(&[("main.php", "<?php\n")]);
         let mut reapplied = Reapplied::default();
 
-        carry_empty_added_files(&files, staged.path(), &mut reapplied).unwrap();
+        carry_unpatchable_added(&files, staged.path(), &mut reapplied).unwrap();
 
         assert!(matches!(reapplied.verdict(), Verdict::Clean));
         assert_eq!(reapplied.exact_files, 1);
@@ -948,12 +993,48 @@ mod tests {
         let staged = dir_with(&[("inc/new.php", "shipped\n")]);
         let mut reapplied = Reapplied::default();
 
-        carry_empty_added_files(&files, staged.path(), &mut reapplied).unwrap();
+        carry_unpatchable_added(&files, staged.path(), &mut reapplied).unwrap();
 
         assert!(matches!(reapplied.verdict(), Verdict::Failed));
         assert_eq!((reapplied.exact_files, reapplied.failed_files), (0, 1));
         let kept = fs::read_to_string(staged.path().join("inc/new.php")).unwrap();
         assert_eq!(kept, "shipped\n");
+    }
+
+    fn added_symlink(path: &str, target: &str) -> Vec<FileDiff> {
+        let (local, upstream) = (dir_with(&[]), dir_with(&[]));
+        symlink(target, local.path().join(path)).unwrap();
+        let diff = diff::diff_directories(local.path(), upstream.path(), false).unwrap();
+        diff.files
+    }
+
+    #[test]
+    fn an_added_symlink_is_recreated_in_the_staged_tree() {
+        let files = added_symlink("cache", "../../cache/akismet");
+        let staged = dir_with(&[("main.php", "<?php\n")]);
+        let mut reapplied = Reapplied::default();
+
+        carry_unpatchable_added(&files, staged.path(), &mut reapplied).unwrap();
+
+        assert!(matches!(reapplied.verdict(), Verdict::Clean));
+        assert_eq!(reapplied.exact_files, 1);
+        assert_eq!(
+            fs::read_link(staged.path().join("cache")).unwrap(),
+            Path::new("../../cache/akismet")
+        );
+    }
+
+    #[test]
+    fn an_added_symlink_never_replaces_what_upstream_now_ships() {
+        let files = added_symlink("cache", "../../cache/akismet");
+        let staged = dir_with(&[("cache", "")]);
+        let mut reapplied = Reapplied::default();
+
+        carry_unpatchable_added(&files, staged.path(), &mut reapplied).unwrap();
+
+        assert!(matches!(reapplied.verdict(), Verdict::Failed));
+        assert_eq!((reapplied.exact_files, reapplied.failed_files), (0, 1));
+        assert!(staged.path().join("cache").is_file());
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -1046,6 +1127,29 @@ mod tests {
         .unwrap();
         assert_eq!(content, "deep\n");
         assert!(archive.by_name("main.php").is_ok());
+    }
+
+    #[test]
+    fn backup_zip_stores_symlinks_without_following_them() {
+        let outside = dir_with(&[("secret.txt", "outside the plugin\n")]);
+        let secret = outside.path().join("secret.txt");
+        let plugin = dir_with(&[("main.php", "<?php\n")]);
+        symlink(&secret, plugin.path().join("to-file")).unwrap();
+        symlink(outside.path(), plugin.path().join("to-dir")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let zip_path = out.path().join("backup.zip");
+
+        create_zip_backup(plugin.path(), zip_path.to_str().unwrap()).unwrap();
+
+        let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        assert_eq!(archive.len(), 3);
+        for (name, target) in [("to-file", secret.as_path()), ("to-dir", outside.path())] {
+            let mut entry = archive.by_name(name).unwrap();
+            assert!(entry.is_symlink());
+            let mut stored = String::new();
+            io::Read::read_to_string(&mut entry, &mut stored).unwrap();
+            assert_eq!(Path::new(&stored), target);
+        }
     }
 
     #[test]
