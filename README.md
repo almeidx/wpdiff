@@ -118,6 +118,10 @@ wpdiff akismet -x assets -x templates
 Directories such as `node_modules/`, `vendor/`, `external/`, `.git/`, `.svn/`,
 and `.hg/` are always skipped during file walking.
 
+Symlinks inside a plugin are never followed. A diff lists each one with its
+target, the backup zip stores them as links, and an upgrade recreates the ones
+you added.
+
 ## Output
 
 ```sh

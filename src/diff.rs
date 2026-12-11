@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use log::{debug, trace};
 use serde::Serialize;
 use similar::{DiffTag, TextDiff};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -104,6 +105,10 @@ pub struct FileDiff {
     pub insertions: usize,
     pub deletions: usize,
     pub diff_text: String,
+    /// Where the local entry points when it is a symlink. A symlink has no
+    /// diff text: a patch cannot create one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
 }
 
 impl FileDiff {
@@ -130,7 +135,28 @@ impl FileDiff {
             insertions,
             deletions,
             diff_text: format_unified(&diff, &format!("a/{path}"), &format!("b/{path}")),
+            symlink_target: None,
         }
+    }
+
+    fn symlink(path: &str, status: FileStatus, target: &str) -> Self {
+        Self {
+            path: path.to_string(),
+            status,
+            category: categorize_file(path),
+            insertions: 0,
+            deletions: 0,
+            diff_text: String::new(),
+            symlink_target: Some(target.to_string()),
+        }
+    }
+
+    /// The path, followed by the target when the local entry is a symlink.
+    pub fn label(&self) -> Cow<'_, str> {
+        self.symlink_target.as_ref().map_or_else(
+            || Cow::Borrowed(self.path.as_str()),
+            |target| Cow::Owned(format!("{} -> {target}", self.path)),
+        )
     }
 }
 
@@ -242,7 +268,13 @@ fn diff_walked(
         );
     }
 
-    let paths: Vec<&String> = local.files.union(&upstream.files).collect();
+    // Only the installed plugin can hold symlinks: a package is extracted as
+    // regular files and directories.
+    let paths: BTreeSet<&String> = local
+        .files
+        .union(&upstream.files)
+        .chain(local.symlinks.keys())
+        .collect();
     let pb = progress::bar(
         paths.len() as u64,
         "  {spinner:.green} Comparing [{bar:30.cyan/dim}] {pos}/{len} files",
@@ -252,14 +284,22 @@ fn diff_walked(
     let mut unchanged = 0usize;
 
     for rel_path in paths {
+        let link_target = local.symlinks.get(rel_path);
         let status = match (
             upstream.files.contains(rel_path),
-            local.files.contains(rel_path),
+            link_target.is_some() || local.files.contains(rel_path),
         ) {
             (true, true) => FileStatus::Modified,
             (true, false) => FileStatus::Removed,
             (false, _) => FileStatus::Added,
         };
+
+        if let Some(target) = link_target {
+            trace!("Symlink: {rel_path} -> {target}");
+            pb.inc(1);
+            files.push(FileDiff::symlink(rel_path, status, target));
+            continue;
+        }
 
         let upstream_bytes = if status == FileStatus::Added {
             trace!("Added locally: {rel_path}");
@@ -335,12 +375,16 @@ const SKIP_DIRS: &[&str] = &["node_modules", "external", ".git", ".svn", ".hg", 
 struct Tree {
     /// Paths relative to the root.
     files: BTreeSet<String>,
+    /// Symlinks and their targets. They are never followed: a link can point
+    /// outside the plugin.
+    symlinks: BTreeMap<String, String>,
     /// Top-level directories that were not walked.
     skipped_dirs: Vec<String>,
 }
 
 fn collect_files(dir: &Path, skip_dirs: &[&str]) -> Result<Tree> {
     let mut files = BTreeSet::new();
+    let mut symlinks = BTreeMap::new();
     let mut skipped_dirs = Vec::new();
 
     let mut walker = WalkDir::new(dir).min_depth(1).into_iter();
@@ -357,14 +401,22 @@ fn collect_files(dir: &Path, skip_dirs: &[&str]) -> Result<Tree> {
                 walker.skip_current_dir();
             }
         } else if file_type.is_file() {
-            let rel = entry.path().strip_prefix(dir)?;
-            files.insert(rel.to_string_lossy().into_owned());
+            files.insert(entry.relative_path().to_string_lossy().into_owned());
+        } else if file_type.is_symlink() {
+            let target = fs::read_link(entry.path()).with_context(|| {
+                format!("Failed to read the symlink {}", entry.path().display())
+            })?;
+            symlinks.insert(
+                entry.relative_path().to_string_lossy().into_owned(),
+                target.to_string_lossy().into_owned(),
+            );
         }
     }
 
     skipped_dirs.sort();
     Ok(Tree {
         files,
+        symlinks,
         skipped_dirs,
     })
 }
@@ -439,6 +491,7 @@ fn categorize_file(path: &str) -> FileCategory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
     fn tree(files: &[(&str, &str)]) -> TempDir {
@@ -688,6 +741,35 @@ mod tests {
         let diff = diff_trees(&[("empty.php", "")], &[], false);
         assert_eq!(paths(&diff), ["empty.php"]);
         assert_eq!(diff.files[0].status, FileStatus::Added);
+    }
+
+    #[test]
+    fn diff_directories_reports_symlinks_without_following_them() {
+        let outside = tree(&[("secret.php", "outside\n")]);
+        let local = tree(&[("a.php", "hello\n")]);
+        symlink(outside.path(), local.path().join("linked")).unwrap();
+        symlink("a.php", local.path().join("b.php")).unwrap();
+        let upstream = tree(&[("a.php", "hello\n"), ("b.php", "shipped\n")]);
+
+        let diff = diff_directories(local.path(), upstream.path(), false).unwrap();
+
+        let reported: Vec<_> = diff
+            .files
+            .iter()
+            .map(|f| (f.label().into_owned(), f.status, f.diff_text.as_str()))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                ("b.php -> a.php".to_string(), FileStatus::Modified, ""),
+                (
+                    format!("linked -> {}", outside.path().display()),
+                    FileStatus::Added,
+                    ""
+                ),
+            ]
+        );
+        assert_eq!(diff.summary.unchanged, 1);
     }
 
     #[test]
