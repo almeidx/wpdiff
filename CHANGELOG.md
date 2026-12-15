@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.2] - 2026-12-15
+
+- build: include LICENSE in the release archive (#64)
+- deps: Update Rust crate walkdir to v3 (#62)
+- deps: Lock file maintenance (#63)
+- deps: Update patch/minor dependencies (#61)
+- deps: Lock file maintenance (#60)
+- deps: Update Rust crate zip to 9.9.0 (#59)
+
+
 ## [1.0.1] - 2026-12-03
 
 - docs: remove the tarball install instructions
