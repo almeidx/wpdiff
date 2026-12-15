@@ -113,7 +113,7 @@ jobs:
         run: |
           mkdir -p dist
           archive="wpdiff-${{ matrix.target }}.tar.gz"
-          tar -C target/${{ matrix.target }}/release -czf "dist/$archive" wpdiff
+          tar -czf "dist/$archive" -C target/${{ matrix.target }}/release wpdiff -C "$PWD" LICENSE
           cd dist
           sha256sum "$archive" > "$archive.sha256"
 
