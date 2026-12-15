@@ -35,9 +35,7 @@ All three must pass before a change is considered done. CI also builds the
 static Linux release targets (`x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl`) and wraps each into a `.deb` and an `.rpm` with
 `scripts/package.sh`. A release publishes those to the apt and dnf repository
-at `pkgs.almeidx.dev`. The packages and release archives carry the license of
-every crate in the binary; `packaging/about.toml` lists the licenses accepted,
-so a dependency under a new one fails the packaging step.
+at `pkgs.almeidx.dev`.
 
 ## Conventions
 
