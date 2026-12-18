@@ -40,8 +40,8 @@ sudo apt update && sudo apt install wpdiff
 
 ```sh
 # RHEL, AlmaLinux, Rocky Linux, Fedora
-sudo tee /etc/yum.repos.d/almeidx-rpm.repo << 'EOF'
-[almeidx-rpm]
+sudo tee /etc/yum.repos.d/almeidx.repo << 'EOF'
+[almeidx]
 name=almeidx
 baseurl=https://pkgs.almeidx.dev/rpm/$basearch
 gpgcheck=1
