@@ -17,9 +17,17 @@ wpdiff upgrade akismet --dry-run -C /var/www/html
 
 ## Install
 
-Linux is the only supported platform, on `x86_64` and `aarch64`. On Debian,
-Ubuntu and the RHEL family, wpdiff comes from a package repository and updates
-with the rest of the system.
+Linux is the only supported platform, on `x86_64` and `aarch64`. On Arch Linux,
+Debian, Ubuntu and the RHEL family, wpdiff comes from a package repository and
+updates with the rest of the system.
+
+```sh
+# Arch
+curl -fsSL https://pkgs.almeidx.dev/key.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key E24E5216F8F7623055A806469D332CA71800DFB8
+printf '\n[almeidx]\nServer = https://pkgs.almeidx.dev/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy wpdiff
+```
 
 ```sh
 # Debian, Ubuntu
