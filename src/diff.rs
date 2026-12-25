@@ -153,10 +153,11 @@ impl FileDiff {
 
     /// The path, followed by the target when the local entry is a symlink.
     pub fn label(&self) -> Cow<'_, str> {
-        self.symlink_target.as_ref().map_or_else(
-            || Cow::Borrowed(self.path.as_str()),
-            |target| Cow::Owned(format!("{} -> {target}", self.path)),
-        )
+        self.symlink_target
+            .as_ref()
+            .map_or(Cow::Borrowed(self.path.as_str()), |target| {
+                Cow::Owned(format!("{} -> {target}", self.path))
+            })
     }
 }
 
